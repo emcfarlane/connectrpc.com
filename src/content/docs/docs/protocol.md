@@ -1030,18 +1030,13 @@ without `S` MUST treat the RPC as failed.
 ### Deadlines and Keepalive {#websocket-deadlines-keepalive}
 
 A client MAY express a deadline using the OPTIONAL **Timeout-Query**
-(`connect-timeout-ms`) query parameter on the handshake URI, whose value is in
-milliseconds and MUST be `0` or a positive integer of at most 10 ASCII digits. A
-server MUST reject each of the following as `invalid_argument` in-band without
-dispatching:
-
-* an empty value;
-* any non-digit character (including `+`, `-`, or `.`);
-* more than 10 digits;
-* the parameter appearing more than once.
-
-A value of `0` means the handler is not dispatched and the server reports
-`deadline_exceeded` in-band.
+(`connect-timeout-ms`) query parameter on the handshake URI. Its value is in
+milliseconds and MUST be `0` or a positive integer of at most 10 ASCII digits.
+The parameter is invalid if its value is empty, contains any non-digit character
+(including `+`, `-`, or `.`), or has more than 10 digits, or if the parameter
+appears more than once. A server rejects an invalid parameter and a value of `0`
+as described in
+[Handshake Failures and In-Band Rejections](#handshake-failures-and-in-band-rejections).
 
 The deadline bounds the entire RPC, not the gap between messages. The server's
 timer starts when it accepts the handshake. The client's timer starts when it

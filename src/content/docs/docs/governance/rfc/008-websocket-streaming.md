@@ -27,7 +27,7 @@ optional variant inside the Connect protocol. Browser client libraries such as
 RPCs on the standard Connect transport. Users do not pick a separate protocol or
 split RPCs across multiple clients.
 
-## Scope: client and bidirectional streaming only
+## Scope: Client and Bidirectional Streaming Only
 
 WebSocket streaming covers only client-streaming and bidirectional-streaming
 RPCs. Clients MUST NOT open WebSocket connections for unary or server-streaming
@@ -53,7 +53,7 @@ server streaming over WebSocket if HTTP/1.1-only proxies need it. Removing
 unary or server-streaming support after implementations ship would not be
 backward-compatible.
 
-## Key design choices
+## Key Design Choices
 
 The normative specification lives in
 [WebSocket Streaming RPCs](/docs/protocol/#websocket-streaming). Its differences
@@ -90,7 +90,7 @@ from Connect over HTTP come from WebSocket and browser constraints:
   HTTP error status. A browser client sees that as `unavailable` with no
   detail.
 
-## Anticipated complications
+## Anticipated Complications
 
 * Browsers hide HTTP status codes, headers, and bodies on failed handshakes.
   Scripts see only close code `1006`.

@@ -8,7 +8,7 @@ optional WebSocket streaming for client-streaming and bidirectional-streaming
 RPCs. This lets browser clients make all four RPC types using the same service
 definitions, codecs, and error model, without introducing a separate
 user-facing protocol. Non-browser clients on HTTP/1.1-only infrastructure gain
-the same ability.
+bidirectional streaming.
 
 Status: **Proposal**, unratified.
 
@@ -68,7 +68,8 @@ from Connect over HTTP come from WebSocket and browser constraints:
   (`connectrpc.1+json`).
 * Client end-of-stream (`C`) travels in-band because WebSocket has no
   half-close. Servers continue reading after `C` until sending `S`. They answer
-  `PING` frames and treat a Close frame as cancellation.
+  `PING` frames. If the client closes or drops the connection before `S`, the
+  server treats the RPC as canceled.
 * Application request metadata travels in `M` because browser `WebSocket`
   clients cannot set custom handshake headers. `M` is a JSON array of
   `[key, value, ...]` arrays, so every JSON parser can detect duplicate keys.
@@ -94,8 +95,8 @@ from Connect over HTTP come from WebSocket and browser constraints:
 * Browsers hide HTTP status codes, headers, and bodies on failed handshakes.
   Scripts see only close code `1006`.
 * Browsers let scripts close a WebSocket with only `1000` or
-  `3000`&ndash;`4999`. Connect uses close code `3102`, which is registered with
-  [IANA][iana-websocket].
+  `3000`&ndash;`4999`. Connect clients close with `3102` when no other close
+  code is assigned. `3102` is registered with [IANA][iana-websocket].
 * Browsers serialize concurrent pending WebSocket handshakes per host. Keeping
   unary and server-streaming RPCs on HTTP mitigates this.
 * Browsers vary in whether `WebSocket.extensions` exposes negotiated

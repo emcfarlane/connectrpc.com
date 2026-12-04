@@ -39,10 +39,10 @@ client streaming, server streaming, and bidirectional streaming RPCs, with
 either binary Protobuf or JSON payloads. Over HTTP, bidirectional streaming
 requires HTTP/2, while the other RPC types also support HTTP/1.1. The protocol
 doesn't use HTTP trailers at all, so it works with any networking
-infrastructure. To support client streaming and bidirectional streaming in web
-browsers (where `fetch` cannot stream a full-duplex request body) and over
-HTTP/1.1-only infrastructure, Connect also defines optional WebSocket streaming
-for those two RPC types.
+infrastructure. Connect also defines optional WebSocket streaming for client
+streaming and bidirectional streaming. It supports both RPC types in web
+browsers, where `fetch` cannot reliably stream a request body, and it supports
+bidirectional streaming over HTTP/1.1-only infrastructure.
 
 Unary RPCs use the `application/proto` and `application/json` Content-Types and
 look similar to a stripped-down REST dialect. Most requests are POSTs, paths are
@@ -118,12 +118,12 @@ Again, the ABNF rules describe the streaming HTTP headers, error model, and
 framing data. The [examples below](#streaming-examples) show both successes and
 errors.
 
-For client streaming and bidirectional streaming when HTTP request streaming is
-unavailable, a client can upgrade the same procedure path to a WebSocket
-connection using a `connectrpc.1+<codec>` subprotocol. Each WebSocket
-connection carries one RPC, and each WebSocket message begins with a
-single-byte marker (`M` for leading metadata, `B` for an RPC message body, `C`
-for client end-of-stream, and `S` for server end-of-stream):
+In a web browser, or for bidirectional streaming over HTTP/1.1, a client can
+upgrade the same procedure path to a WebSocket connection using a
+`connectrpc.1+<codec>` subprotocol. Each WebSocket connection carries one RPC,
+and each WebSocket message begins with a single-byte marker (`M` for leading
+metadata, `B` for an RPC message body, `C` for client end-of-stream, and `S` for
+server end-of-stream):
 
 ```text
 client →  text    M[]
@@ -587,9 +587,9 @@ A failed server streaming RPC:
 ## WebSocket Streaming RPCs {#websocket-streaming}
 
 WebSocket streaming carries client-streaming and bidirectional-streaming RPCs
-over a WebSocket connection ([RFC 6455][]). It enables full-duplex streaming
-from web browsers (where `fetch` cannot stream a request body concurrently with
-reading a response) and from non-browser clients operating over HTTP/1.1-only
+over a WebSocket connection ([RFC 6455][]). It supports both RPC types in web
+browsers, where `fetch` cannot reliably stream a request body. It also supports
+bidirectional streaming for non-browser clients over HTTP/1.1-only
 infrastructure.
 
 WebSocket streaming applies only to client-streaming and bidirectional-streaming
@@ -601,10 +601,10 @@ RPC. A peer MUST NOT begin a second RPC on a connection.
 WebSocket streaming is an OPTIONAL server capability (for example, an
 HTTP/2-only server cannot accept HTTP/1.1 WebSocket upgrades). A server that
 does not support WebSocket streaming does not complete the upgrade. It rejects
-the handshake with an HTTP error status, such as `400 Bad Request` or
-`405 Method Not Allowed`. A server that supports WebSocket streaming MAY
-continue to serve client-streaming and bidirectional-streaming RPCs over HTTP
-(**Streaming-Request**) on the same endpoint.
+the handshake with an HTTP error status, such as `400 Bad Request`. A server
+that supports WebSocket streaming MAY continue to serve client-streaming and
+bidirectional-streaming RPCs over HTTP (**Streaming-Request**) on the same
+endpoint.
 
 WebSocket streaming reuses Connect's procedure paths, codecs, error codes, and
 [EndStreamResponse](#error-end-stream) schema. WebSocket messages have their own
@@ -624,16 +624,14 @@ in-band.
 * **WebSocket-Subprotocol** &rarr; "connectrpc.1+" Message-Codec
 * **Handshake-Header** &rarr; \{_HTTP/1.1 request header_\}
 
-**WebSocket-Handshake-Request** MUST be an HTTP/1.1 `GET` request per
+**WebSocket-Handshake-Request** is an HTTP/1.1 `GET` upgrade request per
 [RFC 6455][]. This specification does not adopt Extended CONNECT over HTTP/2
-([RFC 8441][]) or HTTP/3 ([RFC 9220][]). A client whose HTTP stack uses HTTP/2
-MUST ensure the handshake goes over HTTP/1.1.
+([RFC 8441][]) or HTTP/3 ([RFC 9220][]). A client that controls its HTTP
+version MUST send the handshake over HTTP/1.1.
 
 A server supporting WebSocket streaming MUST offer HTTP/1.1 on the listener
 accepting handshakes and MAY offer HTTP/2 on the same listener for ordinary HTTP
-RPCs. A server offering only HTTP/2 (including h2c) cannot accept a WebSocket
-handshake, and implementations SHOULD report that as a server configuration
-fault rather than a client error.
+RPCs.
 
 A server accepting WebSocket streaming only over HTTP/1.1 MUST NOT advertise
 `SETTINGS_ENABLE_CONNECT_PROTOCOL` on its HTTP/2 listener (unless a proxy in
@@ -691,12 +689,9 @@ and send application metadata in **Metadata-Message**.
 A server MUST validate connection-level requirements before completing the
 `101 Switching Protocols` upgrade, and MUST reject connection-level failures
 with an HTTP status without upgrading (so cross-origin pages cannot read an
-in-band error). Specifically, an endpoint restricted to HTTP-only MUST respond
-with `400 Bad Request`, a router in front of the Connect handler that does not
-recognize the path responds with `404 Not Found`, and origin and subprotocol
-checks apply as described below. On HTTP handshake rejections, a server MAY
-include a JSON [Error](#error-end-stream) body with
-`Content-Type: application/json`.
+in-band error). Origin and subprotocol checks apply as described below. On HTTP
+handshake rejections, a server MAY include a JSON [Error](#error-end-stream)
+body with `Content-Type: application/json`.
 
 For **WebSocket-Protocol-Selected**, a server MUST:
 
@@ -713,11 +708,9 @@ the server MUST reject the handshake with `400 Bad Request`.
 A client MUST encode and decode **Body-Message** payloads with the codec of the
 echoed token, and MUST verify that the echoed token matches one it offered
 (case-sensitively). If the server echoes an unoffered token or echoes no token,
-the handshake has failed. Some browsers fail the connection before opening,
-which is handled as a handshake failure below. If the socket opens anyway, a
-browser client MUST close it with `3102` and fail the RPC with `internal`. Any
-non-browser client MUST fail the connection without a Close frame and fail the
-RPC with `internal`.
+a client that sees the handshake response MUST fail the WebSocket connection
+and fail the RPC with `internal`. A browser fails such a connection before it
+opens, so a browser client reports a handshake failure as described below.
 
 #### Origin Validation
 
@@ -741,24 +734,26 @@ fails and the deployment MUST configure permitted origins explicitly. An
 
 #### Handshake Failures and In-Band Rejections
 
-Once connection-level checks succeed, if the server rejects the RPC before
-dispatch, it MUST complete the `101` upgrade, send `M[]`, send an `S` message
-carrying the error, and close with `1000`, without dispatching the RPC handler
-and without waiting for the client's `M` message. Because `M` and `S` are always
-JSON text frames, the client can always parse the error. This applies to:
+Once connection-level checks succeed, a server MUST reject each of the
+following in-band:
 
 * A unary or server-streaming procedure, reported as `unimplemented`.
 * An invalid `connect-timeout-ms` query parameter, reported as
   `invalid_argument`.
 * A `connect-timeout-ms` value of `0`, reported as `deadline_exceeded`.
 
+To reject an RPC in-band, a server completes the `101` upgrade, sends `M[]`,
+sends an `S` message carrying the error, and closes with `1000`. It does not
+dispatch the RPC handler and does not wait for the client's `M` message. Because
+`M` and `S` are always JSON text frames, the client can always parse the error.
+
 A server MUST report a handshake for a procedure it does not serve in one of
-two ways: refuse the handshake with `404 Not Found`, or complete the upgrade and
-report `unimplemented` in-band as above. When routing reaches the Connect
-handler, the server SHOULD report the unknown procedure in-band, because
-browser clients can read `S` but not an HTTP status. A router in front of the
-Connect handler that does not recognize the path answers `404 Not Found`, and a
-non-browser client infers `unimplemented` from that status.
+two ways: refuse the handshake with `404 Not Found`, or reject it in-band with
+`unimplemented`. When routing reaches the Connect handler, the server SHOULD
+reject in-band, because browser clients can read `S` but not an HTTP status. A
+router in front of the Connect handler that does not recognize the path answers
+`404 Not Found`, and a non-browser client infers `unimplemented` from that
+status.
 
 The [WHATWG WebSockets Standard][] prevents browser scripts from distinguishing
 a rejected handshake from an unreachable host, refused connection, or TLS error.
@@ -806,7 +801,7 @@ binary frame if and only if the negotiated codec is binary
 (`connectrpc.1+proto`, or a binary custom codec), and as a text frame otherwise
 (`connectrpc.1+json`, or a text custom codec). A message received in the wrong
 frame type for its marker and negotiated codec is a protocol error, and the
-error message MUST name the expected frame type.
+error message SHOULD name the expected frame type.
 
 `C` MUST carry no payload. Any payload on `C` is a protocol error. `M` and `S`
 without a payload are protocol errors. Empty metadata is `M[]`, and an empty
@@ -857,19 +852,19 @@ Clients track server messages according to this state table:
 
 After a client receives `S`, it MUST NOT send any further message, including its
 own `M` or `C` if it has not yet sent them. It MAY still send a Close frame.
-Once `S` has arrived, the RPC's outcome is the result carried in `S`, even if a
-subsequent local send fails (for example, if the application's request stream
-throws while producing its next message). A server MUST NOT send any message
-after `S`. A client that receives one MUST discard it rather than treat it as a
-protocol error.
+Once `S` has arrived, the RPC's outcome is the result carried in `S` (apart from
+the client-streaming check below), even if a subsequent local send fails (for
+example, if the application's request stream throws while producing its next
+message). A server MUST NOT send any message after `S`. A client that receives
+one MUST discard it rather than treat it as a protocol error.
 
 Bidirectional streaming allows zero or more `B` messages in each direction, in
 any interleaving. Client streaming allows zero or more client `B` messages,
 while the server MUST send at most one `B` message and MUST send exactly one `B`
 message before an `S` without an error. On a client-streaming RPC, a client that
-receives zero `B` messages before an `S` without an error MUST fail the RPC and
-SHOULD use code `unimplemented`. A client that receives a second `B` message
-MUST fail the RPC, close with `3102`, and SHOULD use code `unimplemented`.
+receives an `S` without an error after zero `B` messages, or that receives a
+second `B` message, MUST fail the RPC, close with `3102`, and SHOULD use code
+`unimplemented`, even when `S` reports success.
 
 #### Protocol Errors
 
@@ -928,12 +923,12 @@ and trailing space and horizontal tab before delivering values, preserving
 internal whitespace (a whitespace-only value becomes empty).
 
 Values for keys ending in `-bin` carry arbitrary bytes base64-encoded with the
-standard alphabet. Senders MUST NOT pad base64 values, and receivers MUST accept
-both padded and unpadded values. Receivers MUST trim leading and trailing space
-and horizontal tab from these values too. Receivers SHOULD NOT treat invalid
-base64 as a protocol error while parsing `M`, and SHOULD instead report it when
-the application decodes the value. Except for invalid base64 on `-bin` keys, any
-violation of these rules is a protocol error.
+standard alphabet. Senders SHOULD NOT pad base64 values, and receivers MUST
+accept both padded and unpadded values. Receivers MUST trim leading and trailing
+space and horizontal tab from these values too. Receivers SHOULD NOT treat
+invalid base64 as a protocol error while parsing `M`, and SHOULD instead report
+it when the application decodes the value. Except for invalid base64 on `-bin`
+keys, any violation of these rules is a protocol error.
 
 #### Request Metadata and Allow List
 
@@ -997,8 +992,7 @@ sends `S` with `internal` (omitting any `connect-` keys), and closes with
 
 In `S`, `EndStreamResponse.metadata` keeps Connect's JSON object format
 (`{"key": ["value", ...]}`) so one decoder serves both HTTP and WebSocket
-streams. Its keys SHOULD be lower-case, and receivers MUST compare them
-case-insensitively.
+streams.
 
 ### End of Stream and Cancellation {#websocket-end-of-stream}
 
@@ -1009,12 +1003,11 @@ SHOULD report an attempt to send after `C` as an error. Before it has sent `S`,
 a server MUST NOT deliver any message arriving after `C` and MUST treat it as a
 protocol error.
 
-Closing the connection before receiving `S` (whether or not `C` was sent)
-cancels the RPC. When a browser navigates away from a page, it sends close code
-`1001`, which servers MUST treat as client cancellation. A server whose
-connection ends before it sends `S` MUST treat the RPC as canceled by the client
-(whether or not it received `C`) and MUST NOT attempt to send `S`. Once a server
-has sent `S`, the end of the connection MUST NOT be treated as a cancellation.
+If the client closes or drops the connection before the server sends `S`, the
+server MUST treat the RPC as canceled by the client (whether or not it received
+`C`) and MUST NOT attempt to send `S`. This includes close code `1001`, which a
+browser sends when it navigates away from a page. Once a server has sent `S`,
+the end of the connection MUST NOT be treated as a cancellation.
 
 Implementations MUST allow RPC handlers to distinguish `C` (client finished
 sending and is awaiting a response) from a dropped or closed connection
@@ -1025,8 +1018,9 @@ protocol error, and connection closure surfaces as cancellation.
 
 A server MUST end its response stream with exactly one `S` message, carrying a
 JSON [EndStreamResponse](#error-end-stream) in a text frame. After sending `S`,
-the server SHOULD send a Close frame with the code assigned in
-[Connection Closure](#websocket-closure) and drain before closing.
+the server MUST send a Close frame with the code assigned in
+[Connection Closure](#websocket-closure). It SHOULD then read and discard
+incoming frames before closing the TCP connection, as described there.
 
 A client that has received `S` MAY close without sending `C`, and the RPC is
 complete. A server MUST NOT require `C` after it has sent `S` and MUST NOT
@@ -1072,10 +1066,10 @@ data in PING frames.
 
 A peer MAY configure an idle timeout. If no frame of any kind (data message,
 PING, or PONG) arrives within that period, the peer MUST treat the connection as
-ended: a server cancels the RPC and closes with `1011`, and a client fails the
-RPC with `unavailable` and closes with `3102`. A PONG counts as a received
-frame, keeping silent streams alive. The idle timeout verifies transport
-liveness and is independent of the RPC deadline.
+ended: a server cancels the RPC and closes with `1011` without sending `S`, and
+a client fails the RPC with `unavailable` and closes with `3102`. A PONG counts
+as a received frame, keeping silent streams alive. The idle timeout verifies
+transport liveness and is independent of the RPC deadline.
 
 ### Compression and Size Limits {#websocket-compression-limits}
 
@@ -1111,9 +1105,8 @@ is the size of the payload itself.
 
 Receivers that control their own framing (non-browser peers, because browsers
 deliver only whole decompressed messages) and enforce a size limit MUST bound
-both compressed bytes received and decompressed bytes, MUST stop reading once
-the limit is exceeded (reading at most the limit plus a bounded margin), MUST
-discard abandoned bytes with the connection, and MUST NOT resume the stream.
+both compressed bytes received and decompressed bytes, MUST NOT buffer more than
+the limit, and MUST NOT resume the stream after a message exceeds the limit.
 
 A server rejecting an oversized client message closes with `1009`. It MAY first
 send `M` (if not yet sent) and `S` carrying code `resource_exhausted`, or it MAY
@@ -1144,7 +1137,7 @@ more than 123 UTF-8 bytes ([Section 5.5 of RFC 6455][]).
 | Invalid UTF-8 | `1007` (no `S`) | `1007` (browser runtime: `1002`, `1007`, or no Close) |
 | Message exceeded size limit | `1009` (`S` optional) | `1009`, or `3102` from browser script |
 | Compression parameters not acceptable | &mdash; | `3102` |
-| Idle timeout | `1011` | `3102` |
+| Idle timeout | `1011` (no `S`) | `3102` |
 | Server tried to send a `connect-` key | `1000` (after `S` with `internal`) | &mdash; |
 | Server could not marshal its `S` message | `1011` | &mdash; |
 | Internal client error | &mdash; | `3102` |
@@ -1178,10 +1171,9 @@ NOT infer success from close code `1000`. It MUST report `unavailable`
   `1007`;
 * `resource_exhausted`: client rejected an oversized message, or server closed
   with `1009`;
-* `unimplemented`: client received a second `B` message on a client-streaming
-  RPC.
+* `unimplemented`: client-streaming cardinality violation.
 
-Whenever a server sends a Close frame (with or without `S`), it SHOULD stop
+After a server sends a Close frame (with or without `S`), it SHOULD stop
 interpreting incoming messages. It MAY close the write side of the transport.
 Before closing the TCP connection, it SHOULD continue reading and discarding
 incoming frames until it receives the client's Close frame or reaches a byte
@@ -1189,8 +1181,7 @@ limit or time limit. A server SHOULD NOT close the connection while unread data
 may remain and neither limit has been reached. A TCP reset at that point can
 destroy `S` and the Close frame before the client reads them. Per
 [Section 7.1.1 of RFC 6455][], the server SHOULD be the peer that closes the TCP
-connection first. After an oversized message, the byte limit keeps draining
-within the bounded margin.
+connection first.
 
 ### Examples {#websocket-examples}
 
